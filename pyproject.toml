@@ -9,6 +9,7 @@ dependencies = [
     "scipy>=1.13",
     "soundfile>=0.12",
     "PySide6-Essentials>=6.8",
+    "pyqtgraph>=0.13.7",      # precision-recall plot of the calibration
 ]
 
 [project.gui-scripts]

@@ -34,13 +34,15 @@ class Runner(QObject):
         return self._process is not None
 
     def start(self, paths, outDir, params):
+        """outDir None: the files are processed but nothing is written (calibration)."""
         if self.isRunning():
             return
         self._queue = self._context.Queue()
         self._stopEvent = self._context.Event()
         self._process = self._context.Process(
             target=runBatch,
-            args=([str(p) for p in paths], str(outDir), params, self._queue, self._stopEvent),
+            args=([str(p) for p in paths], None if outDir is None else str(outDir), params,
+                  self._queue, self._stopEvent),
             daemon=True,
         )
         self._process.start()

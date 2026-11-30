@@ -1,5 +1,5 @@
 """The single window: files (left), summary of the run (centre), parameters (right),
-and the candidates of the selected file (bottom).
+the candidates of the selected file (bottom left) and the calibration (bottom right).
 
 The window owns the state of the last run (its parameters, one candidate table per
 file) and passes it to the panels. The panels do not know each other.
@@ -7,13 +7,16 @@ file) and passes it to the panels. The panels do not know each other.
 import dataclasses
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+import numpy as np
+from PySide6.QtCore import QEvent, Qt
 from PySide6.QtGui import QAction, QKeySequence
-from PySide6.QtWidgets import QFrame, QLabel, QMainWindow, QMessageBox, QSplitter
+from PySide6.QtWidgets import QFileDialog, QLineEdit, QMainWindow, QMessageBox, QSplitter
 
+from nbhf.calibration import detectionRows, match
 from nbhf.reading import read_info
-from nbhfapp.export import FileRun, exportRuns
-from nbhfapp.export_dialog import ExportDialog
+from nbhfapp.calibration_panel import CalibrationPanel
+from nbhfapp.export import FileRun, exportRuns, falsePositivesName, writeFalsePositives
+from nbhfapp.export_dialog import ExportDialog, bilanHeaderText
 from nbhfapp.files_panel import FilesPanel
 from nbhfapp.params_panel import ParamsPanel
 from nbhfapp.results_panel import ResultsPanel
@@ -47,25 +50,22 @@ class MainWindow(QMainWindow):
         top.setStretchFactor(2, 2)
         top.setSizes([480, 480, 440])
 
-        # bottom right: room kept for the future metrics tab (precision / recall)
-        self.metricsPlaceholder = QLabel(self.tr("Metrics (coming later)"))
-        self.metricsPlaceholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.metricsPlaceholder.setFrameShape(QFrame.Shape.StyledPanel)
-        self.metricsPlaceholder.setEnabled(False)
+        # bottom right: precision / recall against hand annotations
+        self.calibrationPanel = CalibrationPanel(self._calibrationParams, self.paramsPanel.current())
 
         bottom = QSplitter(Qt.Orientation.Horizontal)
         bottom.addWidget(self.resultsPanel)
-        bottom.addWidget(self.metricsPlaceholder)
-        bottom.setStretchFactor(0, 1)
-        bottom.setStretchFactor(1, 1)
-        bottom.setSizes([700, 700])
+        bottom.addWidget(self.calibrationPanel)
+        bottom.setStretchFactor(0, 2)
+        bottom.setStretchFactor(1, 3)
+        bottom.setSizes([560, 840])
 
         main = QSplitter(Qt.Orientation.Vertical)
         main.addWidget(top)
         main.addWidget(bottom)
-        main.setStretchFactor(0, 4)
-        main.setStretchFactor(1, 1)
-        main.setSizes([620, 240])
+        main.setStretchFactor(0, 3)
+        main.setStretchFactor(1, 2)
+        main.setSizes([500, 360])
         self.setCentralWidget(main)
         self.statusBar()
 
@@ -90,11 +90,21 @@ class MainWindow(QMainWindow):
         self.filesPanel.listChanged.connect(self._forgetRemoved)
         self.filesPanel.fileSelected.connect(self._onFileSelected)
         self.paramsPanel.changed.connect(self._onParamsChanged)
+        self.calibrationPanel.useParameters.connect(self.useParameters)
+        self.calibrationPanel.annotationsChanged.connect(self._showSelected)
+        self.resultsPanel.exportFalsePositivesRequested.connect(self._chooseFalsePositivesFile)
         self.runner.fileStarted.connect(self._onStarted)
         self.runner.fileDone.connect(self._onDone)
         self.runner.fileFailed.connect(self.filesPanel.markFailed)
         self.runner.finished.connect(self._onFinished)
         self.runner.crashed.connect(self._onCrashed)
+
+        # wav files and folders dropped from the Finder anywhere on the window. The text
+        # fields (spin boxes included) take drops themselves: they go through the window,
+        # so a wav dropped on them is added instead of pasting its path.
+        self.setAcceptDrops(True)
+        for field in self.findChildren(QLineEdit):
+            field.installEventFilter(self)
 
         self._refreshActions()
 
@@ -189,7 +199,20 @@ class MainWindow(QMainWindow):
         if run is None:
             self.resultsPanel.clear()
         else:
-            self.resultsPanel.setFile(run.path.name, run.table)
+            tolerance = self.calibrationPanel.tolerance()
+            self.resultsPanel.setFile(run.path.name, run.table, self._falsePositives(run, tolerance), tolerance)
+
+    def _falsePositives(self, run, tolerance):
+        """One boolean per candidate of run: a detection of the run (accepted, kept by the
+        merge of the channels) that no annotation pairs. None without annotations."""
+        annotations = self.calibrationPanel.annotationsFor(run.path)
+        if annotations is None:
+            return None
+        rows = detectionRows(run.table, run.table["accepted"], run.stereo, self.runParams.tFusion)
+        matched, _ = match(run.table["date"][rows], annotations, tolerance)
+        falsePositive = np.zeros(len(run.table), dtype=bool)
+        falsePositive[rows[~matched]] = True
+        return falsePositive
 
     def _onParamsChanged(self):
         self.summaryPanel.setStale(bool(self._staleNames()))
@@ -201,6 +224,28 @@ class MainWindow(QMainWindow):
         shown = self.paramsPanel.current()
         return [f.name for f in dataclasses.fields(shown)
                 if getattr(shown, f.name) != getattr(self.runParams, f.name)]
+
+    # --- calibration -----------------------------------------------------------------
+
+    def _calibrationParams(self):
+        """The parameters shown and their preset, for a calibration; None (after saying
+        why) if they cannot be used."""
+        params = self.paramsPanel.current()
+        problems = self.parameterProblems(params)
+        if problems:
+            QMessageBox.warning(self, self.windowTitle(), "\n".join(problems))
+            return None
+        return params, self.paramsPanel.preset()
+
+    def useParameters(self, params):
+        """Parameters chosen in the calibration grid: shown in the parameters panel, for
+        the next run. Not while a run goes on (the panel is locked)."""
+        if self.runner.isRunning():
+            self.statusBar().showMessage(self.tr("A run is going on: the parameters cannot change now."))
+            return
+        self.paramsPanel.setParameters(params)
+        self.statusBar().showMessage(self.tr(
+            "Parameters of the grid copied: run the detector to apply them to the files."))
 
     def _forgetRemoved(self):
         listed = {str(p) for p in self.filesPanel.paths()}
@@ -226,7 +271,8 @@ class MainWindow(QMainWindow):
     def export(self, folder, options):
         """Write the export; returns the files written (empty on failure)."""
         try:
-            written = exportRuns(list(self.runs.values()), folder, self.runParams, options)
+            written = exportRuns(list(self.runs.values()), folder, self.runParams, options,
+                                 bilanHeaderText(self.runParams))
         except OSError as e:
             QMessageBox.warning(self, self.windowTitle(), self.tr("The export failed:") + f"\n{e}")
             return []
@@ -234,6 +280,78 @@ class MainWindow(QMainWindow):
             self.tr("{n} file(s) written in {folder}").format(n=len(written), folder=folder))
         return written
 
+    def exportFalsePositives(self, path):
+        """Raven table of the false positives of the selected file (last run, annotations
+        and tolerance of the Calibration tab). Returns the number of selections written,
+        None if the file has no run or no annotations."""
+        run = self.runs.get(self.selectedPath)
+        if run is None:
+            return None
+        falsePositive = self._falsePositives(run, self.calibrationPanel.tolerance())
+        if falsePositive is None:
+            return None
+        return writeFalsePositives(path, run, falsePositive, self.runParams,
+                                   self.calibrationPanel.annotationsFor(run.path))
+
+    def _chooseFalsePositivesFile(self):
+        run = self.runs.get(self.selectedPath)
+        if run is None:
+            return
+        start = Path(self.runOutDir or run.path.parent) / falsePositivesName(run.path.name)
+        name, _ = QFileDialog.getSaveFileName(
+            self, self.tr("Export false positives"), str(start), self.tr("Raven selection tables (*.txt)"))
+        if not name:
+            return
+        try:
+            n = self.exportFalsePositives(name)
+        except OSError as e:
+            QMessageBox.warning(self, self.windowTitle(), self.tr("The export failed:") + f"\n{e}")
+            return
+        if n is not None:
+            self.statusBar().showMessage(
+                self.tr("{n} false positive(s) written in {path}").format(n=n, path=name))
+
+    # --- drag and drop from the Finder ----------------------------------------------
+
+    @staticmethod
+    def _droppedPaths(event):
+        mime = event.mimeData()
+        if not mime.hasUrls():
+            return []
+        return [Path(url.toLocalFile()) for url in mime.urls() if url.isLocalFile()]
+
+    def _takeDrop(self, event):
+        """Accept the drag or drop event if it brings wav files or folders; add them on
+        a drop. Returns True if the event was for the files list."""
+        paths = self._droppedPaths(event)
+        if not self.filesPanel.acceptsDrop(paths):
+            return False
+        event.setDropAction(Qt.DropAction.CopyAction)       # the files stay where they are
+        event.accept()
+        if event.type() == QEvent.Type.Drop:
+            self.filesPanel.addDropped(paths)
+        return True
+
+    def dragEnterEvent(self, event):
+        if not self._takeDrop(event):
+            event.ignore()
+
+    def dragMoveEvent(self, event):
+        if not self._takeDrop(event):
+            event.ignore()
+
+    def dropEvent(self, event):
+        if not self._takeDrop(event):
+            event.ignore()
+
+    def eventFilter(self, watched, event):
+        # text fields: a drop of wav files is for the list, any other drop is theirs
+        if event.type() in (QEvent.Type.DragEnter, QEvent.Type.DragMove, QEvent.Type.Drop):
+            if self._takeDrop(event):
+                return True
+        return super().eventFilter(watched, event)
+
     def closeEvent(self, event):
         self.runner.abort()
+        self.calibrationPanel.abort()
         super().closeEvent(event)

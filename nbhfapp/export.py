@@ -6,8 +6,10 @@ nothing is recomputed, the audio is not read again.
 from dataclasses import dataclass
 from pathlib import Path
 
+import numpy as np
+
 from nbhf.output import (
-    bilanHeader, bilanLine, writeCandidates, writeChannel, writeMerged,
+    bilanHeader, bilanLine, writeChannel, writeMerged,
 )
 from nbhf.raven import (
     RAVEN_HEADER, TRAIN_HEADER, clickSelections, trainSelections, writeSelections,
@@ -23,7 +25,6 @@ class ExportOptions:
     raven: bool = True              # Raven selection tables
     ravenMode: str = CLICKS         # CLICKS or TRAINS
     maxGap: float = 0.5             # s, largest gap inside a train
-    candidates: bool = False        # Candidats_*.csv
 
 
 @dataclass
@@ -40,9 +41,38 @@ def ravenName(wavName):
     return f"{Path(wavName).stem}.nbhf.selections.txt"
 
 
-def exportRuns(runs, outDir, params, options):
+def falsePositivesName(wavName):
+    return f"{Path(wavName).stem}.nbhf.fp.selections.txt"
+
+
+FALSE_POSITIVES_HEADER = RAVEN_HEADER + ("Nearest annotation (ms)",)
+
+
+def writeFalsePositives(path, run, falsePositive, params, annotations):
+    """Raven selection table of the false positives of run (falsePositive: one boolean
+    per candidate), one click per line like the export, plus the signed gap to the
+    nearest annotation (detection - annotation, ms): an echo shows as a few ms after
+    an annotated click. Returns the number of selections written."""
+    rows = clickSelections(run.table, falsePositive, run.sampleRate, params.f1clic, params.f2clic)
+    dates = np.sort(run.table["date"][falsePositive], kind="stable")      # the order of rows
+    annotations = np.sort(np.asarray(annotations, dtype=np.float64))
+    lines = []
+    for row, date in zip(rows, dates.tolist()):
+        gap = ""
+        if len(annotations):
+            k = int(np.searchsorted(annotations, date))
+            near = [annotations[i] for i in (k - 1, k) if 0 <= i < len(annotations)]
+            nearest = min(near, key=lambda a: abs(date - a))
+            gap = f"{(date - nearest) * 1000:.3f}"
+        lines.append(row + (gap,))
+    writeSelections(path, lines, FALSE_POSITIVES_HEADER)
+    return len(lines)
+
+
+def exportRuns(runs, outDir, params, options, bilanHeaderText=None):
     """Write the chosen files for every run. params are those of the run.
-    Returns the list of files written."""
+    bilanHeaderText: header of BilanTot.txt, in the language of the interface;
+    None gives the header of A. Returns the list of files written."""
     outDir = Path(outDir)
     outDir.mkdir(parents=True, exist_ok=True)
     written = []
@@ -78,17 +108,14 @@ def exportRuns(runs, outDir, params, options):
                 writeSelections(target, rows, RAVEN_HEADER)
             written.append(target)
 
-        if options.candidates:
-            target = outDir / f"Candidats_{stem}.csv"
-            writeCandidates(target, run.table)
-            written.append(target)
-
     if options.res:
-        # same header and lines as A; no "Duree totale": an export computes nothing
+        # lines as A; no "Duree totale": an export computes nothing
+        if bilanHeaderText is None:
+            bilanHeaderText = bilanHeader(params.seuil, params.coefUmbral, params.fcutLow, params.fcutHigh,
+                                          params.f1clic, params.f2clic, params.f1, params.f2)
         target = outDir / "BilanTot.txt"
         with open(target, "w", encoding="utf-8") as bilan:
-            bilan.write(bilanHeader(params.seuil, params.coefUmbral, params.fcutLow, params.fcutHigh,
-                                    params.f1clic, params.f2clic, params.f1, params.f2))
+            bilan.write(bilanHeaderText)
             bilan.writelines(bilanLines)
         written.append(target)
 

@@ -44,14 +44,13 @@ def runs():
 
 def test_export_is_A(runs, tmp_path):
     written = exportRuns(list(runs.values()), tmp_path / "exp", P,
-                         ExportOptions(res=True, raven=False, candidates=True))
+                         ExportOptions(res=True, raven=False))
     names = sorted(p.name for p in written)
     stems = [Path(MONO).stem, Path(STEREO).stem]
     assert names == sorted([
         "BilanTot.txt",
-        f"Res_{stems[0]}.txt", f"Candidats_{stems[0]}.csv",
+        f"Res_{stems[0]}.txt",
         f"Res_{stems[1]}.txt", f"Res_{stems[1]}_Canal1.txt", f"Res_{stems[1]}_Canal2.txt",
-        f"Candidats_{stems[1]}.csv",
     ])
     for path in written:
         if path.name.startswith("Res_"):
@@ -79,3 +78,11 @@ def test_export_trains(runs, tmp_path):
     assert sum(clicks) == int(run.table["accepted"].sum())
     assert len(clicks) < sum(clicks)                        # some clicks were grouped
     assert sorted(p.name for p in tmp_path.iterdir()) == [ravenName(STEREO)]
+
+
+def test_bilan_header_is_given_by_the_interface(runs, tmp_path):
+    exportRuns(list(runs.values()), tmp_path / "exp", P, ExportOptions(res=True, raven=False),
+               bilanHeaderText="HEADER\n")
+    bilan = (tmp_path / "exp" / "BilanTot.txt").read_text(encoding="utf-8").splitlines()
+    assert bilan[0] == "HEADER"
+    assert [line.split(" \t ")[0] for line in bilan[1:]] == [MONO, STEREO]

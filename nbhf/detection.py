@@ -16,6 +16,7 @@ class Candidate(NamedTuple):
     windowStop : int
     peakFreq : float
 
+#remaque de julie, beaucoup de data, à voir l'utilité réel de sortir autant de data du détecteur
 CANDIDATE_DTYPE = np.dtype([
     ("chunk", np.int32),
     ("channel", np.int8),
@@ -91,7 +92,7 @@ def detectChannel(senal, senalHF, umbral, sampleRate, *, seuil, tMinimo, f1clic,
     vals = vals[order]
     dead = np.zeros(n, dtype=bool)
 
-    for ix, x in zip(idx, vals): #
+    for ix, x in zip(idx, vals): #while d'octave
         ix = int(ix)
         if dead[ix]:    #si le pic est déjà passé on le skip et on passe au suivant (tour de boucle suivant) en gardant le +_ 1ms
             continue

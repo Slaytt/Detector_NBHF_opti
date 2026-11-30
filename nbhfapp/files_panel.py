@@ -5,7 +5,7 @@ The panel holds no result and starts no computation: it shows states and emits s
 from datetime import date
 from pathlib import Path
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView, QFileDialog, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
     QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
@@ -16,6 +16,10 @@ from nbhf.reading import read_info
 WAITING, RUNNING, DONE, ERROR = "waiting", "running", "done", "error"
 
 COL_NAME, COL_DURATION, COL_STATE, COL_DETECTIONS = range(4)
+
+
+def isWav(path):
+    return path.suffix.lower() == ".wav" and not path.name.startswith(".")
 
 
 def formatDuration(seconds):
@@ -90,6 +94,7 @@ class FilesPanel(QWidget):
         self.runButton.clicked.connect(self.runRequested)
         self.stopButton.clicked.connect(self.stopRequested)
         self.table.itemSelectionChanged.connect(self._onSelection)
+        self.table.installEventFilter(self)
 
         self._refresh()
 
@@ -137,9 +142,26 @@ class FilesPanel(QWidget):
 
     def addFolder(self, folder):
         """Add the wav files directly inside folder (sub-folders are not visited)."""
-        wavs = sorted(p for p in Path(folder).iterdir()
-                      if p.is_file() and p.suffix.lower() == ".wav" and not p.name.startswith("."))
+        wavs = sorted(p for p in Path(folder).iterdir() if p.is_file() and isWav(p))
         return self.addPaths(wavs)
+
+    def acceptsDrop(self, paths):
+        """True if something among paths (dropped from the Finder) can be added:
+        a wav file or a folder, and no run going on."""
+        return not self._running and any(p.is_dir() or (p.is_file() and isWav(p)) for p in paths)
+
+    def addDropped(self, paths):
+        """Add what was dropped, in the order given: the wav files, and the wav files
+        of the folders like Add folder. Anything else is ignored. Returns the number added."""
+        if self._running:
+            return 0
+        added = 0
+        for path in map(Path, paths):
+            if path.is_dir():
+                added += self.addFolder(path)
+            elif path.is_file() and isWav(path):
+                added += self.addPaths([path])
+        return added
 
     def removeSelected(self):
         if self._running:
@@ -188,6 +210,16 @@ class FilesPanel(QWidget):
             self.table.selectRow(row)
 
     # --- internals -----------------------------------------------------------------
+
+    def eventFilter(self, watched, event):
+        # the Delete key removes the selected files, like the Remove button; on a Mac
+        # keyboard that key sends Backspace. Only while the table has the focus, so the
+        # key keeps its meaning in the folder field.
+        if (watched is self.table and event.type() == QEvent.Type.KeyPress
+                and event.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace)):
+            self.removeSelected()
+            return True
+        return super().eventFilter(watched, event)
 
     def _row(self, path):
         try:

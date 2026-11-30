@@ -2,12 +2,39 @@
 
 The dialog only collects choices; export.exportRuns writes the files.
 """
+from PySide6.QtCore import QCoreApplication
 from PySide6.QtWidgets import (
     QCheckBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout,
     QHBoxLayout, QLabel, QLineEdit, QPushButton, QRadioButton, QVBoxLayout,
 )
 
 from nbhfapp.export import CLICKS, TRAINS, ExportOptions
+
+
+def bilanHeaderText(params):
+    """Header of the exported BilanTot.txt, in the language of the interface.
+
+    The five lines and the number formats of A (%f for seuil, %d for the others),
+    only the words change: the lines below the header stay those of A.
+    """
+    return (
+        QCoreApplication.translate(
+            "BilanTot",
+            "Level ratio threshold: {seuil}, amplitude threshold (× std) {coef}, "
+            "filter low cut-off {low} Hz, filter high cut-off {high} Hz,")
+        .format(seuil="%f" % params.seuil, coef="%d" % params.coefUmbral,
+                low="%d" % params.fcutLow, high="%d" % params.fcutHigh) + "\n"
+        + QCoreApplication.translate(
+            "BilanTot", "Click band {f1clic} - {f2clic} Hz, reference band {f1} - {f2} Hz")
+        .format(f1clic="%d" % params.f1clic, f2clic="%d" % params.f2clic,
+                f1="%d" % params.f1, f2="%d" % params.f2) + "  \n"
+        + "  \n"
+        + " " + QCoreApplication.translate("BilanTot", "Detections:") + " \n"
+        + " \t ".join((QCoreApplication.translate("BilanTot", "File"),
+                        QCoreApplication.translate("BilanTot", "channel 1"),
+                        QCoreApplication.translate("BilanTot", "channel 2"),
+                        QCoreApplication.translate("BilanTot", "total"))) + " \n"
+    )
 
 
 class ExportDialog(QDialog):
@@ -42,7 +69,6 @@ class ExportDialog(QDialog):
         ravenOptions.addLayout(trains)
 
         self.resCheck = QCheckBox(self.tr("Detection dates (Res_*.txt) and summary (BilanTot.txt)"))
-        self.candidatesCheck = QCheckBox(self.tr("Tables of all candidates (Candidats_*.csv)"))
 
         self.folderEdit = QLineEdit(str(folder))
         self.folderButton = QPushButton(self.tr("Choose…"))
@@ -63,11 +89,10 @@ class ExportDialog(QDialog):
         layout.addWidget(self.ravenCheck)
         layout.addLayout(ravenOptions)
         layout.addWidget(self.resCheck)
-        layout.addWidget(self.candidatesCheck)
         layout.addLayout(form)
         layout.addWidget(self.buttons)
 
-        for box in (self.ravenCheck, self.resCheck, self.candidatesCheck):
+        for box in (self.ravenCheck, self.resCheck):
             box.toggled.connect(self._refresh)
         self.trainsRadio.toggled.connect(self._refresh)
         self.folderEdit.textChanged.connect(self._refresh)
@@ -79,7 +104,6 @@ class ExportDialog(QDialog):
             raven=self.ravenCheck.isChecked(),
             ravenMode=TRAINS if self.trainsRadio.isChecked() else CLICKS,
             maxGap=self.gapSpin.value(),
-            candidates=self.candidatesCheck.isChecked(),
         )
 
     def folder(self):
@@ -90,7 +114,7 @@ class ExportDialog(QDialog):
         self.clicksRadio.setEnabled(raven)
         self.trainsRadio.setEnabled(raven)
         self.gapSpin.setEnabled(raven and self.trainsRadio.isChecked())
-        something = raven or self.resCheck.isChecked() or self.candidatesCheck.isChecked()
+        something = raven or self.resCheck.isChecked()
         self.buttons.button(QDialogButtonBox.StandardButton.Ok).setEnabled(something and bool(self.folder()))
 
     def _chooseFolder(self):

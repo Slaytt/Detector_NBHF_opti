@@ -147,6 +147,15 @@ class ParamsPanel(QWidget):
         """Set one parameter, in the units of Parameters (Hz, s). Used by the tests."""
         self._spins[name].setValue(toDisplay(name, value))
 
+    def setParameters(self, params):
+        """Show every value of params; the preset stays the one chosen."""
+        for field in dataclasses.fields(params):
+            self.setValue(field.name, getattr(params, field.name))
+
+    def preset(self):
+        """The Parameters of the preset chosen, before any change."""
+        return self._base
+
     def setEditable(self, editable):
         self.presetCombo.setEnabled(editable)
         self.paramsGroup.setEnabled(editable)
